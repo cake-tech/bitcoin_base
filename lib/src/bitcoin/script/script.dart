@@ -48,7 +48,8 @@ class Script {
         commands.add(BytesUtils.toHexString(scriptBytes.sublist(index, index + bytesToRead)));
         index = index + bytesToRead;
       } else {
-        final viAndSize = IntUtils.decodeVarint(scriptBytes.sublist(index, index + 9));
+        final viAndSize = IntUtils.decodeVarint(scriptBytes.sublist(
+            index, index + 9 > scriptBytes.length ? scriptBytes.length : index + 9));
         int dataSize = viAndSize.item1;
         int size = viAndSize.item2;
         final lastIndex = (index + size + dataSize) > scriptBytes.length
