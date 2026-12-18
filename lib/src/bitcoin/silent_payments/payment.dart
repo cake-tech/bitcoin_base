@@ -172,7 +172,7 @@ class SilentPaymentBuilder {
     final matches = <String, SilentPaymentScanningOutput>{};
     var k = 0;
 
-    do {
+    while (outputsToCheck.isNotEmpty) {
       final t_k = taggedHash(
           BytesUtils.concatBytes([
             ecdhSharedSecret.toCompressedBytes(),
@@ -181,9 +181,9 @@ class SilentPaymentBuilder {
           "BIP0352/SharedSecret");
 
       final P_k = B_spend.tweakAdd(BigintUtils.fromBytes(t_k));
-      final length = outputsToCheck.length;
+      var foundAtCurrentIndex = false;
 
-      for (var i = 0; i < length; i++) {
+      for (var i = 0; i < outputsToCheck.length; i++) {
         final output = outputsToCheck[i].script.toBytes().sublist(2);
         final outputPubkey = BytesUtils.toHexString(output);
         final outputAmount = outputsToCheck[i].value.toInt();
@@ -194,6 +194,7 @@ class SilentPaymentBuilder {
             tweak: BytesUtils.toHexString(t_k),
           );
           outputsToCheck.removeAt(i);
+          foundAtCurrentIndex = true;
           k++;
           break;
         }
@@ -219,18 +220,17 @@ class SilentPaymentBuilder {
             );
 
             outputsToCheck.removeAt(i);
+            foundAtCurrentIndex = true;
             k++;
             break;
           }
         }
 
-        outputsToCheck.removeAt(i);
-
-        if (i + 1 >= outputsToCheck.length) {
-          break;
-        }
       }
-    } while (outputsToCheck.isNotEmpty);
+      // Preserve unmatched candidates for the next k; stop after a full pass
+      // finds nothing so transactions without a payment do not loop.
+      if (!foundAtCurrentIndex) break;
+    }
 
     return matches;
   }
