@@ -1,6 +1,8 @@
 // ignore_for_file: non_constant_identifier_names
 part of 'package:bitcoin_base/src/bitcoin/silent_payments/silent_payments.dart';
 
+const int _silentPaymentKMax = 2323;
+
 class SilentPaymentOutput {
   final P2trAddress address;
   final int amount;
@@ -158,11 +160,18 @@ class SilentPaymentBuilder {
     return result;
   }
 
+  /// Scans outputs for [B_spend] using the BIP-352 shared secret.
+  ///
+  /// [sameScanGroupSpendPubkeys] supplies other base spend keys in the same
+  /// scan-key group. They are used to recognize earlier group outputs and
+  /// advance k; only matches for [B_spend] are returned. Label tweaks in
+  /// [precomputedLabels] are checked against each supplied spend key.
   Map<String, SilentPaymentScanningOutput> scanOutputs(
     ECPrivate b_scan,
     ECPublic B_spend,
     List<BitcoinScriptOutput> outputsToCheck, {
     Map<String, String>? precomputedLabels,
+    Iterable<ECPublic> sameScanGroupSpendPubkeys = const [],
   }) {
     final tweakDataForRecipient = receiverTweak != null
         ? ECPublic.fromHex(receiverTweak!)
@@ -170,33 +179,22 @@ class SilentPaymentBuilder {
     final ecdhSharedSecret = tweakDataForRecipient.tweakMul(b_scan.toBigInt());
 
     final matches = <String, SilentPaymentScanningOutput>{};
-    var k = 0;
+    final requestedSpendPubkey = B_spend.toHex();
+    final spendPubkeysByHex = <String, ECPublic>{
+      requestedSpendPubkey: B_spend,
+      for (final spendPubkey in sameScanGroupSpendPubkeys)
+        spendPubkey.toHex(): spendPubkey,
+    };
 
-    while (outputsToCheck.isNotEmpty) {
-      final t_k = taggedHash(
-          BytesUtils.concatBytes([
-            ecdhSharedSecret.toCompressedBytes(),
-            BigintUtils.toBytes(BigInt.from(k), length: 4, order: Endian.big)
-          ]),
-          "BIP0352/SharedSecret");
-
-      final P_k = B_spend.tweakAdd(BigintUtils.fromBytes(t_k));
-      var foundAtCurrentIndex = false;
-
-      for (var i = 0; i < outputsToCheck.length; i++) {
-        final output = outputsToCheck[i].script.toBytes().sublist(2);
-        final outputPubkey = BytesUtils.toHexString(output);
-        final outputAmount = outputsToCheck[i].value.toInt();
-
-        if ((BytesUtils.compareBytes(output, P_k.toCompressedBytes().sublist(1)) == 0)) {
-          matches[outputPubkey] = SilentPaymentScanningOutput(
-            output: SilentPaymentOutput(P_k.toTaprootAddress(tweak: false), outputAmount),
-            tweak: BytesUtils.toHexString(t_k),
-          );
-          outputsToCheck.removeAt(i);
-          foundAtCurrentIndex = true;
-          k++;
-          break;
+    (ECPublic, ECPublic, String?)? findMatchingSpendPubkey(
+      List<int> output,
+      List<(ECPublic, ECPublic)> candidates,
+    ) {
+      for (final candidate in candidates) {
+        final spendPubkey = candidate.$1;
+        final P_k = candidate.$2;
+        if (BytesUtils.compareBytes(output, P_k.toCompressedBytes().sublist(1)) == 0) {
+          return (spendPubkey, P_k, null);
         }
 
         if (precomputedLabels != null && precomputedLabels.isNotEmpty) {
@@ -208,27 +206,64 @@ class SilentPaymentBuilder {
             m_G = precomputedLabels[m_G_sub.toHex()];
           }
 
-          if (m_G != null) {
-            final P_km = P_k.tweakAdd(BigintUtils.fromBytes(BytesUtils.fromHexString(m_G)));
+          if (m_G != null) return (spendPubkey, P_k, m_G);
+        }
+      }
+
+      return null;
+    }
+
+    var k = 0;
+
+    while (outputsToCheck.isNotEmpty && k < _silentPaymentKMax) {
+      final t_k = taggedHash(
+          BytesUtils.concatBytes([
+            ecdhSharedSecret.toCompressedBytes(),
+            BigintUtils.toBytes(BigInt.from(k), length: 4, order: Endian.big)
+          ]),
+          "BIP0352/SharedSecret");
+      final candidates = <(ECPublic, ECPublic)>[
+        for (final spendPubkey in spendPubkeysByHex.values)
+          (spendPubkey, spendPubkey.tweakAdd(BigintUtils.fromBytes(t_k))),
+      ];
+
+      var foundAtCurrentIndex = false;
+
+      for (var i = 0; i < outputsToCheck.length; i++) {
+        final output = outputsToCheck[i].script.toBytes().sublist(2);
+        final outputPubkey = BytesUtils.toHexString(output);
+        final outputAmount = outputsToCheck[i].value.toInt();
+
+        final groupMatch = findMatchingSpendPubkey(output, candidates);
+
+        if (groupMatch != null) {
+          final (spendPubkey, P_k, m_G) = groupMatch;
+
+          if (spendPubkey.toHex() == requestedSpendPubkey) {
+            final P_km = m_G == null
+                ? P_k
+                : P_k.tweakAdd(BigintUtils.fromBytes(BytesUtils.fromHexString(m_G)));
 
             matches[outputPubkey] = SilentPaymentScanningOutput(
               output: SilentPaymentOutput(P_km.toTaprootAddress(tweak: false), outputAmount),
-              tweak: ECPrivate.fromBytes(t_k)
-                  .tweakAdd(BigintUtils.fromBytes(BytesUtils.fromHexString(m_G)))
-                  .toHex(),
+              tweak: m_G == null
+                  ? BytesUtils.toHexString(t_k)
+                  : ECPrivate.fromBytes(t_k)
+                      .tweakAdd(BigintUtils.fromBytes(BytesUtils.fromHexString(m_G)))
+                      .toHex(),
               label: m_G,
             );
-
-            outputsToCheck.removeAt(i);
-            foundAtCurrentIndex = true;
-            k++;
-            break;
           }
+
+          outputsToCheck.removeAt(i);
+          foundAtCurrentIndex = true;
+          k++;
+          break;
         }
 
       }
       // Preserve unmatched candidates for the next k; stop after a full pass
-      // finds nothing so transactions without a payment do not loop.
+      // finds nothing so transactions without a group payment do not loop.
       if (!foundAtCurrentIndex) break;
     }
 
