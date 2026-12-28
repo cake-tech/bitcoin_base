@@ -470,17 +470,29 @@ class BtcTransaction {
   /// Calculates the tx segwit size
   int getVSize() {
     if (!hasSegwit) return getSize();
-    int markerSize = 2;
-    int witSize = 0;
-    List<int> data = <int>[];
-    for (final w in witnesses) {
-      final countBytes = List<int>.from([w.stack.length]);
-      data = List<int>.from([...data, ...countBytes, ...w.toBytes()]);
+    const markerSize = 2;
+    // One count byte per input, then its stack.
+    final witSize = witnesses.fold<int>(0, (sum, w) => sum + 1 + w.toBytes().length);
+    final discounted = markerSize + witSize;
+    final size = getSize() - discounted;
+    return size + (discounted + 3) ~/ 4;
+  }
+
+  /// Whether this has the shape of a Litecoin MWEB HogEx: it spends output 0 and its
+  /// first output is a witness v8 program. A real HogEx's first parent has it too.
+  bool get isHogExCandidate {
+    if (inputs.isEmpty || inputs.first.txIndex > 0 || outputs.isEmpty) {
+      return false;
     }
-    witSize = data.length;
-    int size = getSize() - (markerSize + witSize);
-    double vSize = size + (markerSize + witSize) / 4;
-    return vSize.ceil();
+
+    final script = outputs.first.scriptPubKey.script;
+    if (script.length != 2 || script.first != BitcoinOpCodeConst.OP_8) {
+      return false;
+    }
+
+    // The program is hex, so 32 bytes are 64 characters.
+    final program = script.last;
+    return program is String && program.length == 64;
   }
 
   /// Calculates txid and returns it

@@ -3,6 +3,10 @@ import 'package:bitcoin_base/src/exception/exception.dart';
 import 'package:blockchain_utils/utils/utils.dart';
 import 'script.dart';
 
+/// Whether [txId] is the all-zero id a coinbase input has instead of a parent.
+bool isCoinbaseTxId(String txId) =>
+    txId == "0000000000000000000000000000000000000000000000000000000000000000";
+
 /// A transaction input requires a transaction id of a UTXO and the index of that UTXO.
 ///
 /// [txId] the transaction id as a hex string

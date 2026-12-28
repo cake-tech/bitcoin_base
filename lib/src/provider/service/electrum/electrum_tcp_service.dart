@@ -135,8 +135,12 @@ class ElectrumTCPService implements BitcoinBaseElectrumRPCService {
   }
 
   void _onMessage(List<int> event) {
-    for (final line in _lineReader.feed(event)) {
-      dispatchElectrumLine(line, _handleResponse);
+    try {
+      for (final line in _lineReader.feed(event)) {
+        dispatchElectrumLine(line, _handleResponse);
+      }
+    } on FormatException catch (e) {
+      close(e);
     }
   }
 

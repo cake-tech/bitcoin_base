@@ -4,7 +4,12 @@ import 'dart:typed_data';
 
 /// Splits socket bytes into whole lines, holding back a partial last line until the rest arrives.
 class ElectrumLineReader {
+  ElectrumLineReader({this.maxLineBytes = 64 * 1024 * 1024});
+
   static const int _lineFeed = 0x0A;
+
+  /// Longest partial line held before [feed] gives up on the connection.
+  final int maxLineBytes;
 
   Uint8List _buffer = Uint8List(0);
   int _length = 0;
@@ -15,6 +20,9 @@ class ElectrumLineReader {
 
   /// Feeds the newly received bytes and returns every complete line. Any trailing
   /// partial line is kept buffered for the next call.
+  ///
+  /// Throws a [FormatException] once that partial line is over [maxLineBytes], so a
+  /// server that never sends a newline can't use up the memory. Drop the connection.
   List<String> feed(List<int> bytes) {
     _append(bytes);
 
@@ -47,6 +55,12 @@ class ElectrumLineReader {
       _length -= lineStart;
     }
     _scanFrom = _length;
+
+    if (_length > maxLineBytes) {
+      _buffer = Uint8List(0);
+      reset();
+      throw FormatException("Electrum line over $maxLineBytes bytes");
+    }
 
     return lines;
   }

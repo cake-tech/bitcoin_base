@@ -45,6 +45,14 @@ void main() {
       expect(received.first["result"], "x" * 500);
     });
 
+    test("throws once a line with no newline passes the limit", () {
+      final limited = ElectrumLineReader(maxLineBytes: 8);
+
+      expect(limited.feed(utf8.encode("12345678")), isEmpty);
+      expect(() => limited.feed(utf8.encode("9")), throwsFormatException);
+      expect(limited.feed(utf8.encode("ok\n")), ["ok"]);
+    });
+
     test("waits for the newline before dispatching", () {
       final bytes = line({"id": 1});
 
@@ -70,6 +78,21 @@ void main() {
       expect(received, [
         {"id": 2}
       ]);
+    });
+
+    test("invalid UTF-8 neither throws nor stays buffered", () {
+      add([...utf8.encode('{"id":1,"result":'), 0xC3, 0x28, 0x0A]);
+      add(line({"id": 2}));
+
+      expect(received, [
+        {"id": 2}
+      ]);
+    });
+
+    test("invalid UTF-8 inside a string keeps the message", () {
+      add([...utf8.encode('{"id":1,"result":"a'), 0xFF, ...utf8.encode('b"}\n')]);
+
+      expect(received.single["result"], "a\uFFFDb");
     });
 
     test("a multi-byte character split across chunks is decoded whole", () {
